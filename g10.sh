@@ -1,94 +1,162 @@
 set -e
-python3 - <<'PY'
-base = 'app/src/main/java/com/glowup/app/'
+P=com/glowup/app
+mkdir -p app/src/main/java/$P
 
-def patch(path, pairs):
-    s = open(path, encoding='utf-8').read()
-    for old, new in pairs:
-        assert old in s, path + ' missing: ' + old[:50]
-        s = s.replace(old, new, 1)
-    open(path, 'w', encoding='utf-8').write(s)
+cat > app/src/main/java/$P/AppsActivity.kt <<'EOF'
+package com.glowup.app
 
-# black and white colours, and a block list that can change
-patch(base + 'Ui.kt', [
-    ('"#1A0B3B"', '"#000000"'),
-    ('"#3B1466"', '"#121212"'),
-    ('"#FF4FA3"', '"#FFFFFF"'),
-    ('"#4DEBFF"', '"#CFCFCF"'),
-    ('"#2A1556"', '"#1E1E1E"'),
-    ('"#B9A6E8"', '"#9B9B9B"'),
-    ('    val BLOCKED = setOf(', '    var BLOCKED: Set<String> = setOf('),
-])
+import android.app.Activity
+import android.content.Intent
+import android.graphics.Color
+import android.graphics.drawable.Drawable
+import android.os.Build
+import android.os.Bundle
+import android.view.Gravity
+import android.view.ViewGroup
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ScrollView
 
-# black text on white (active) items
-patch(base + 'MainActivity.kt', [
-    ('row.setTextColor(if (on) Color.WHITE else Ui.SOFT)',
-     'row.setTextColor(if (on) Color.BLACK else Ui.SOFT)'),
-    ('            tabs[i].background = Ui.round(this, if (i == day) Ui.PINK else Ui.CARD, 12)\n',
-     '            tabs[i].background = Ui.round(this, if (i == day) Ui.PINK else Ui.CARD, 12)\n'
-     '            tabs[i].setTextColor(if (i == day) Color.BLACK else Color.WHITE)\n'),
-    ('            status.background = Ui.round(this, Ui.PINK, 18)\n',
-     '            status.background = Ui.round(this, Ui.PINK, 18)\n'
-     '            status.setTextColor(Color.BLACK)\n'),
-    ('            status.background = Ui.round(this, Ui.CARD, 18, Ui.CYAN)\n',
-     '            status.background = Ui.round(this, Ui.CARD, 18, Ui.CYAN)\n'
-     '            status.setTextColor(Color.WHITE)\n'),
-    ('            master.setTextColor(Color.WHITE)\n',
-     '            master.setTextColor(Color.BLACK)\n'),
-    # after turning on focus, first pick the apps to block
-    ('        setAuto(true)\n',
-     '''        if (!Blocked.isSet(this)) {
-            Toast.makeText(this, "Pick the apps to block, then tap Turn on auto focus again", Toast.LENGTH_LONG).show()
-            startActivity(Intent(this, AppsActivity::class.java))
-            return
-        }
-        setAuto(true)
-'''),
-    # always-available button to change the blocked apps
-    ('        root.addView(status, margin(0, 0, 0, 10))\n',
-     '''        root.addView(status, margin(0, 0, 0, 10))
-        root.addView(
-            action("Choose apps to block") { startActivity(Intent(this, AppsActivity::class.java)) },
-            margin(0, 0, 0, 10)
+class AppsActivity : Activity() {
+    private lateinit var list: LinearLayout
+    private val chosen: MutableSet<String> = HashSet()
+
+    private fun dp(v: Int): Int = Ui.dp(this, v)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        if (!Blocked.isSet(this)) Blocked.save(this, Blocked.DEFAULTS)
+        chosen.addAll(Blocked.load(this))
+
+        val root = LinearLayout(this)
+        root.orientation = LinearLayout.VERTICAL
+        root.background = Ui.background()
+        root.setPadding(dp(16), dp(12), dp(16), dp(12))
+        root.addView(Ui.label(this, "Choose apps to block", 26f, Color.WHITE, true))
+        val hint = Ui.label(this, "Tap an app to lock it during focus time. Locked apps show a ✔.", 13f, Ui.SOFT)
+        hint.setPadding(0, dp(4), 0, dp(12))
+        root.addView(hint)
+
+        val scroll = ScrollView(this)
+        list = LinearLayout(this)
+        list.orientation = LinearLayout.VERTICAL
+        scroll.addView(list)
+        root.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+
+        val done = Ui.label(this, "Done", 16f, Color.BLACK, true)
+        done.gravity = Gravity.CENTER
+        done.setPadding(dp(16), dp(14), dp(16), dp(14))
+        done.background = Ui.round(this, Color.WHITE, 20)
+        done.setOnClickListener { finish() }
+        val dlp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
         )
-'''),
-])
+        dlp.setMargins(0, dp(10), 0, 0)
+        root.addView(done, dlp)
+        setContentView(root)
 
-# the service reads the chosen apps
-patch(base + 'FocusService.kt', [
-    ('            val focus = Schedule.inFocus(this@FocusService)\n',
-     '            Config.BLOCKED = Blocked.load(this@FocusService)\n'
-     '            val focus = Schedule.inFocus(this@FocusService)\n'),
-])
+        loadApps()
+        if (Build.VERSION.SDK_INT >= 23) {
+            try {
+                requestPermissions(arrayOf("com.android.permission.GET_INSTALLED_APPS"), 7)
+            } catch (ex: Exception) {
+            }
+        }
+    }
 
-patch(base + 'BlockActivity.kt', [
-    ('"Back to Glow Up", 16f, Color.WHITE, true)', '"Back to Glow Up", 16f, Color.BLACK, true)'),
-])
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        loadApps()
+    }
 
-# manifest: see installed apps + register the picker screen
-patch('app/src/main/AndroidManifest.xml', [
-    ('    <application\n',
-     '''    <queries>
-        <intent>
-            <action android:name="android.intent.action.MAIN" />
-            <category android:name="android.intent.category.LAUNCHER" />
-        </intent>
-    </queries>
+    private fun loadApps() {
+        list.removeAllViews()
+        var count = 0
+        try {
+            val pm = packageManager
+            val query = Intent(Intent.ACTION_MAIN)
+            query.addCategory(Intent.CATEGORY_LAUNCHER)
+            val apps = pm.queryIntentActivities(query, 0)
+                .filter { it.activityInfo.packageName != packageName }
+                .distinctBy { it.activityInfo.packageName }
+                .sortedBy { it.loadLabel(pm).toString().lowercase() }
+            for (ri in apps) {
+                addRow(ri.activityInfo.packageName, ri.loadLabel(pm).toString(), ri.loadIcon(pm))
+                count++
+            }
+        } catch (ex: Exception) {
+            list.addView(Ui.label(this, "Could not load apps: " + ex.message, 13f, Color.WHITE))
+        }
+        if (count == 0) {
+            val t = Ui.label(
+                this,
+                "Your phone is hiding the app list from Glow Up. Open Settings > Apps > Glow Up > Permissions and allow Installed apps, then come back. Until then, pick from these common apps:",
+                13f,
+                Ui.SOFT
+            )
+            t.setPadding(0, 0, 0, dp(10))
+            list.addView(t)
+            for (p in Blocked.DEFAULTS) addRow(p, p, null)
+        }
+    }
 
-    <application
-'''),
-    ('        <service\n',
-     '''        <activity
-            android:name=".AppsActivity"
-            android:exported="false" />
+    private fun addRow(pkg: String, label: String, icon: Drawable?) {
+        val row = LinearLayout(this)
+        row.orientation = LinearLayout.HORIZONTAL
+        row.gravity = Gravity.CENTER_VERTICAL
+        row.setPadding(dp(12), dp(10), dp(12), dp(10))
 
-        <service
-'''),
-])
+        if (icon != null) {
+            val iv = ImageView(this)
+            iv.setImageDrawable(icon)
+            row.addView(iv, LinearLayout.LayoutParams(dp(40), dp(40)))
+        }
 
-# black and white app icon
-patch('app/src/main/res/drawable/ic_launcher.xml', [
-    ('#2A1556', '#000000'),
-    ('#FF4FA3', '#FFFFFF'),
-])
+        val name = Ui.label(this, label, 16f, Color.WHITE, true)
+        name.setPadding(dp(14), 0, dp(8), 0)
+        row.addView(name, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+        val mark = Ui.label(this, "", 18f, Color.BLACK, true)
+        row.addView(mark)
+
+        fun style() {
+            val on = chosen.contains(pkg)
+            mark.text = if (on) "✔" else ""
+            name.setTextColor(if (on) Color.BLACK else Color.WHITE)
+            row.background = Ui.round(this, if (on) Color.WHITE else Ui.CARD, 12)
+        }
+        style()
+        row.setOnClickListener {
+            if (chosen.contains(pkg)) chosen.remove(pkg) else chosen.add(pkg)
+            Blocked.save(this, chosen)
+            style()
+        }
+
+        val lp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        )
+        lp.setMargins(0, 0, 0, dp(6))
+        list.addView(row, lp)
+    }
+}
+EOF
+
+python3 - <<'PY'
+p = 'app/src/main/AndroidManifest.xml'
+s = open(p, encoding='utf-8').read()
+old = '    <queries>'
+assert old in s, 'queries missing'
+new = '''    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"
+        tools:ignore="QueryAllPackagesPermission" />
+    <uses-permission android:name="com.android.permission.GET_INSTALLED_APPS" />
+
+    <queries>'''
+s = s.replace(old, new, 1)
+open(p, 'w', encoding='utf-8').write(s)
 PY
