@@ -1,0 +1,56 @@
+name: Build Glow Up v6
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Unpack every zip
+        run: |
+          for z in ./*.zip; do unzip -q -o "$z"; done
+          echo "--- files in the repo ---"
+          find . -maxdepth 3 -not -path './.git*' | sort | head -60
+
+      - name: Build APK
+        run: |
+          S=$(find . -name settings.gradle.kts -not -path './.git/*' | head -n 1)
+          if [ -z "$S" ]; then
+            echo "No settings.gradle.kts found: the zip does not contain the app"
+            exit 1
+          fi
+          D=$(dirname "$S")
+          echo "Building in $D"
+          cd "$D"
+          gradle assembleDebug --no-daemon
+
+      - name: Find the APK
+        run: |
+          mkdir -p out
+          cp "$(find . -path ./out -prune -o -name '*.apk' -type f -print | head -n 1)" out/Glow-Up.apk
+          ls -l out
+
+      - name: Publish APK as a release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: glowup6-${{ github.run_number }}
+          name: Glow Up v6 ${{ github.run_number }}
+          files: out/Glow-Up.apk
+          fail_on_unmatched_files: true
